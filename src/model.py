@@ -489,7 +489,10 @@ class Community:
         self.scenarios = scenarios
         self.fixed_prices = fixed_prices
         self.stochastic_constraints = dict(stochastic_constraints or {})
-        allowed_settings = {"risk_formulation", "risk_alpha", "risk_aversion", "chance_probability"}
+        allowed_settings = {
+            "risk_formulation", "risk_alpha", "risk_aversion", "chance_probability",
+            "chance_excess_margin",
+        }
         unknown_settings = self.stochastic_constraints.keys() - allowed_settings
         if unknown_settings:
             raise ValueError(f"Unknown stochastic constraint settings: {sorted(unknown_settings)}")
@@ -497,6 +500,8 @@ class Community:
         self.risk_alpha = float(self.stochastic_constraints.get("risk_alpha", 0.95))
         self.risk_aversion = float(self.stochastic_constraints.get("risk_aversion", 1.0))
         self.chance_probability = float(self.stochastic_constraints.get("chance_probability", 0.95))
+        margin = self.stochastic_constraints.get("chance_excess_margin")
+        self.chance_excess_margin = None if margin is None else float(margin)
 
         self.consumers: dict[str, DisutilityConsumer | BatteryDisutilityConsumer] = {}
         self.m: gp.Model | None = None
@@ -725,8 +730,13 @@ class Community:
             raise ValueError("chance_probability must be in [0, 1]")
         if self.risk_formulation not in ("risk_neutral", "cvar", "chance"):
             raise ValueError("risk formulation must be risk_neutral, cvar, or chance")
-        if self.risk_formulation == "chance" and not (self.budget_balance or self.individual_rationality):
-            raise ValueError("chance risk requires budget_balance and/or individual_rationality")
+        margin = self.chance_excess_margin
+        if margin is not None and (not np.isfinite(margin) or margin < 0):
+            raise ValueError("chance_excess_margin must be finite and nonnegative")
+        chance_excess = self.risk_formulation == "chance" and margin is not None
+        chance_settlement = self.risk_formulation == "chance" and not chance_excess
+        if chance_settlement and not (self.budget_balance or self.individual_rationality):
+            raise ValueError("chance risk requires an excess margin or settlement constraints")
 
         normalized = self._normalize_scenarios()
         m = self.m
@@ -765,6 +775,18 @@ class Community:
             self.var["member_internal_price"] = x_member
         else:
             x_member = {member.consumer_id: x_uniform for member in self.data.members}
+
+        fixed_response = (
+            fixed_prices is not None
+            and self.risk_formulation == "risk_neutral"
+            and not self.budget_balance and not self.individual_rationality
+            and all(
+                (1 - ds.contract.tariff_discount_ratio)
+                * (ds.members[0].import_tariff + ds.members[0].export_tariff) >= 0
+                for _, _, ds in normalized
+            )
+        )
+        self.fixed_response_objective = gp.LinExpr() if fixed_response else None
 
         # Pin the in-sample decision during out-of-sample evaluation; no price
         # variables remain free, while scenario response/KKT recourse is rebuilt.
@@ -829,8 +851,9 @@ class Community:
             imp = m.addVars(T, lb=0.0, name=f"community_import_{sid}")
             exp = m.addVars(T, lb=0.0, name=f"community_export_{sid}")
             excess = m.addVars(T, lb=0.0, name=f"community_excess_{sid}")
-            import_mode = m.addVars(T, vtype=GRB.BINARY, name=f"import_mode_{sid}")
-            over_capacity = m.addVars(T, vtype=GRB.BINARY, name=f"over_capacity_{sid}")
+            if not fixed_response:
+                import_mode = m.addVars(T, vtype=GRB.BINARY, name=f"import_mode_{sid}")
+                over_capacity = m.addVars(T, vtype=GRB.BINARY, name=f"over_capacity_{sid}")
 
             def net(member, t):
                 v = members[member.consumer_id]
@@ -845,6 +868,11 @@ class Community:
             )
             for t in T:
                 capacity = float(contract.capacity_limit_kW[t])
+                if fixed_response:
+                    # The cost-minimizing tie break prices the convex meter bill.
+                    m.addConstr(excess[t] >= imp[t] - capacity)
+                    m.addConstr(excess[t] <= imp[t])
+                    continue
                 m.addGenConstrIndicator(
                     import_mode[t], True, exp[t], GRB.EQUAL, 0.0,
                     name=f"meter_import_only_{sid}_{t}",
@@ -879,11 +907,18 @@ class Community:
 
             dual_objs[sid] = {}
             member_priv_costs[sid] = {}
-            for member in ds.members:
-                cid = member.consumer_id
-                g_i, priv_cost, _ = self._add_follower_kkt(sid, member, members[cid], x_member[cid], T, M_dual)
-                dual_objs[sid][cid] = g_i
-                member_priv_costs[sid][cid] = priv_cost
+            if fixed_response:
+                self.fixed_response_objective += private_cost + gp.quicksum(
+                    float(fixed_prices[member.consumer_id if self.price_discrimination else "community"][t])
+                    * net(member, t)
+                    for member in ds.members for t in T
+                )
+            else:
+                for member in ds.members:
+                    cid = member.consumer_id
+                    g_i, priv_cost, _ = self._add_follower_kkt(sid, member, members[cid], x_member[cid], T, M_dual)
+                    dual_objs[sid][cid] = g_i
+                    member_priv_costs[sid][cid] = priv_cost
 
             scenario_data[sid] = ds
             meter_costs[sid] = meter_cost
@@ -894,9 +929,11 @@ class Community:
                 "import": imp,
                 "export": exp,
                 "excess": excess,
-                "import_mode": import_mode,
-                "over_capacity": over_capacity,
             }
+            if not fixed_response:
+                self.var["scenarios"][sid].update(
+                    import_mode=import_mode, over_capacity=over_capacity,
+                )
 
         expected_meter = gp.LinExpr()
         expected_private = gp.LinExpr()
@@ -905,9 +942,23 @@ class Community:
             expected_private += probability * private_costs[sid]
         expected_cost = expected_meter + expected_private
 
+        if chance_excess:
+            within_margin = m.addVars(probability_by_sid, vtype=GRB.BINARY, name="excess_within_margin")
+            for sid, _, _ in normalized:
+                for t in T:
+                    m.addGenConstrIndicator(
+                        within_margin[sid], True, self.var["scenarios"][sid]["excess"][t],
+                        GRB.LESS_EQUAL, margin, name=f"chance_excess_{sid}_{t}",
+                    )
+            m.addConstr(
+                gp.quicksum(probability_by_sid[sid] * within_margin[sid] for sid in probability_by_sid)
+                >= self.chance_probability,
+                name="chance_excess_probability",
+            )
+
         # Expected budget balance and individual rationality structural constraints.
         if self.budget_balance:
-            if self.risk_formulation == "chance":
+            if chance_settlement:
                 z = m.addVars([sid for sid, _, _ in normalized], vtype=GRB.BINARY, name="bb_satisfied")
                 for sid, probability, ds in normalized:
                     payments = gp.quicksum(dual_objs[sid][cid] - member_priv_costs[sid][cid] for cid in ds.member_ids)
@@ -933,7 +984,7 @@ class Community:
                 bench_comm.build()
                 bench_res = bench_comm.solve()
                 benchmarks[sid] = {cid: float(res.objective) for cid, res in bench_res.items()}
-            if self.risk_formulation == "chance":
+            if chance_settlement:
                 for cid in self.data.member_ids:
                     z_ir = m.addVars([sid for sid, _, _ in normalized], vtype=GRB.BINARY, name=f"ir_satisfied_{cid}")
                     for sid, probability, ds in normalized:
@@ -1226,7 +1277,23 @@ class Community:
         """Optimize and extract the common SDP price plus scenario recourse."""
         if self.m is None or not self.var:
             raise RuntimeError("Community SDP model must be built before solving")
+        if self.fixed_response_objective is not None:
+            social_cost = self.m.getObjective()
+            self.m.setObjective(self.fixed_response_objective)
+            self.m.optimize()
+            if self.m.Status != GRB.OPTIMAL:
+                raise RuntimeError("Fixed-price SDP did not certify the minimum household cost")
+            # At a fixed tariff the household objectives are independent. Their
+            # summed minimum pins every household to its own optimal-response set.
+            self.m.addConstr(self.fixed_response_objective == self.m.ObjVal,
+                             name="optimal_household_responses")
+            self.m.setObjective(social_cost)
+            self.fixed_response_objective = None
         self.m.optimize()
+        return self._extract_stochastic_dp()
+
+    def _extract_stochastic_dp(self) -> StochasticResults:
+        """Validate and extract the current SDP incumbent without solving again."""
         status = _status_name(self.m.Status)
         if self.m.Status == GRB.TIME_LIMIT and self.m.SolCount == 0:
             raise RuntimeError(
@@ -1352,7 +1419,8 @@ class Community:
                 "theta": ds.hyperparameters.get("scenario", {}).get("theta"),
             }
 
-        if self.budget_balance and self.risk_formulation != "chance" and not np.isclose(
+        expected_bb = self.risk_formulation != "chance" or self.chance_excess_margin is not None
+        if self.budget_balance and expected_bb and not np.isclose(
             expected_settlement_balance, 0.0, rtol=1e-7, atol=1e-5
         ):
             raise RuntimeError(
@@ -1365,12 +1433,14 @@ class Community:
             "risk_alpha": self.risk_alpha,
             "risk_aversion": self.risk_aversion,
             "chance_probability": self.chance_probability,
+            "chance_excess_margin": self.chance_excess_margin,
             "chance_protected_constraints": (
                 [name for enabled, name in (
                     (self.budget_balance, "budget_balance"),
                     (self.individual_rationality, "individual_rationality"),
                 ) if enabled]
-                if self.risk_formulation == "chance" else []
+                if self.risk_formulation == "chance" and self.chance_excess_margin is None
+                else ["hourly_import_excess"] if self.risk_formulation == "chance" else []
             ),
             "fixed_price_evaluation": self.fixed_prices is not None,
             "stochastic_constraints": dict(self.stochastic_constraints),
@@ -1401,8 +1471,12 @@ class Community:
                 "economics": economics, "risk": risk_meta,
                 "solver": {
                     "solution_count": self.m.SolCount,
-                    "objective_bound_DKK": self.m.ObjBound,
-                    "relative_mip_gap": self.m.MIPGap,
+                    "objective_bound_DKK": self.m.ObjBound if self.m.IsMIP else (
+                        self.m.ObjVal if self.m.Status == GRB.OPTIMAL else None
+                    ),
+                    "relative_mip_gap": self.m.MIPGap if self.m.IsMIP else (
+                        0.0 if self.m.Status == GRB.OPTIMAL else None
+                    ),
                     "runtime_seconds": self.m.Runtime,
                 },
             },
