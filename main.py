@@ -140,7 +140,7 @@ def main() -> None:
     ap.add_argument("--slack-penalty", type=float, default=1e4, help="penalty weight on BB/IR slacks (default: 1e4)")
     ap.add_argument("--disc", action="store_true", help="allow per-member price discrimination x_{i,t} (DP)")
     ap.add_argument("--sos1", action="store_true", help="use Gurobi SOS1 instead of big-M binaries (DP)")
-    ap.add_argument("--time-limit", type=float, default=60.0, help="Gurobi time limit in seconds for DP and SDP (default: 60)")
+    ap.add_argument("--time-limit", type=float, default=60.0, help="Gurobi time limit in seconds for DP (default: 60)")
     ap.add_argument("--members", action="store_true", help="print the Assignment 1 summary of every member")
     ap.add_argument("--demo", action="store_true", help="run the scenario-generation demonstration")
     ap.add_argument("--show", action="store_true", help="display generated plots")
@@ -168,8 +168,7 @@ def main() -> None:
             n=5, seed=1, quantities=("profile",),
         )
         model_kwargs = dict(scenarios=scenarios, budget_balance=True,
-                            individual_rationality=True, ir_benchmark=args.ir_benchmark,
-                            time_limit=args.time_limit, use_sos1=args.sos1)
+                            individual_rationality=True, ir_benchmark=args.ir_benchmark)
         run_tag = f"SDP_N5_seed1_BB_IR_{args.ir_benchmark}"
         print(f"Training SDP with {len(scenarios)} joint scenarios and one shared tariff.", flush=True)
     if args.formulation == "DP":

@@ -309,36 +309,3 @@ As in Assignment 1: keep data loading, model building, solving and plotting sepa
 and save its outputs under `results/`; fix and report the seeds of every scenario set; and commit regularly with
 meaningful messages - the git history is also a record of everyone's contribution. The graders should be able to open
 the code, follow this README, and reproduce every number and figure of the report.
-
-## Question 3 experiments
-
-Run from the repository root with an active Gurobi academic licence:
-
-```bash
-python run_q3.py --time-limit 120 --warm-start-seconds 45
-```
-
-The script uses the base community on day d1, five training scenarios with seed 1,
-and 100 held-out scenarios with seed 20261123. It trains one nominal tariff and
-three tariffs on the same five scenarios: risk-neutral, mean–CVaR, and chance-constrained.
-All four models use budget balance and individual rationality against I, in expectation
-for the stochastic models. The defaults use 80% CVaR confidence with weight 0.5
-and require at least 80% of the training scenario mass to stay within 1 kW of the
-import allowance in every hour of a protected scenario. Set
-`--chance-excess-margin 0` to apply the chance constraint directly to the allowance.
-
-`data/q3_warm_prices.csv` contains candidate tariffs from earlier base-case runs
-under the same settlement rules. The script rechecks the full constraints of each
-formulation before using a feasible candidate as a MIP start. The subsequent search
-can change all 24 prices. Use `--cold-start` to omit the candidate CSV.
-
-Outputs are written to `results/q3/` by default. Check `summary.json` for the
-training search status, incumbent source, solver bound and gap, `prices.csv` for
-the tariffs, and `test_scenarios.csv` and `test_summary.csv` for the held-out results.
-The evaluation holds each tariff fixed and uses the same held-out sample for all
-policies. If household responses tie, it selects a response with minimum community
-cost. A time-limited incumbent is a feasible result. An incomplete experiment
-exits with status 1 and marks the missing results in its output.
-
-To run only the original five-scenario model, use
-`python main.py --formulation SDP --time-limit 120`.
