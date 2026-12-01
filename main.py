@@ -167,7 +167,7 @@ def main() -> None:
             app, com.raw["params"], load_json("preference_uncertainty_params.json"),
             n=5, seed=1, quantities=("profile",),
         )
-              model_kwargs = dict(scenarios=scenarios, budget_balance=True,
+        model_kwargs = dict(scenarios=scenarios, budget_balance=True,
                             individual_rationality=True, ir_benchmark=args.ir_benchmark, time_limit=args.time_limit)
         run_tag = f"SDP_N5_seed1_BB_IR_{args.ir_benchmark}"
         print(f"Training SDP with {len(scenarios)} joint scenarios and one shared tariff.", flush=True)
