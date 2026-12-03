@@ -322,6 +322,7 @@ penalized slack (`--slack`) and per-member prices (`--disc`). Files added for Qu
 | `src/q2_analysis.py` | Section 2.3: DP against C (totals, prices against the duals of C, member schedules) and the indifferent member-hours |
 | `src/q2_comparison.py` | Section 2.4: the table of the pricing variants and the gain of every member against I and R |
 | `src/plotting.py` | `plot_q2_net_exchange`, `plot_q2_member_diff`, `plot_q2_lp_range`: Figures 6-8 |
+| `src/q2_sensitivity.py` | Section 2.5: sensitivity on the cap and on alpha (feasibility of each step, cost above C, blocking members) |
 | `data/q2_dp_solution_base_d1.csv` | The optimal solution of DP with the cap only reported in Section 2.3 (every variable: prices, schedules, duals, binaries) |
 
 DP with the cap only has many optimal solutions with the same cost (prices in hours where no member can respond,
@@ -344,6 +345,12 @@ python main.py --formulation DP --bb --ir --disc       # + per-member prices
 
 # Table 8 and Figure 9 (reads the five runs above)                     -> results/base/d1/Q2_step4/
 python -m src.q2_comparison
+
+# Section 2.5: sensitivity on the cap and on alpha                      -> results/base/d1/Q2_sensitivity/
+python -m src.q2_sensitivity --param cap                               # 0.5 ... 1.5 x the base cap, 60 s per MIP
+python -m src.q2_sensitivity --param cap --values 2.0 3.0 5.0          # loose caps
+python -m src.q2_sensitivity --param cap --values 0.65 0.8 0.9 2.0 --time-limit 300   # hardest values, 300 s
+python -m src.q2_sensitivity --param alpha                             # alpha = 50 ... 0.25 DKK/kWh
 ```
 
 | Output | In the report |
@@ -354,6 +361,7 @@ python -m src.q2_comparison
 | `DP_vs_C/lp_range.png`, `lp_range*.csv` | Figure 8 and the count of indifferent member-hours |
 | `Q2_step4/community_table.csv` | Table 8 |
 | `Q2_step4/member_gains.png` / `.pdf` | Figure 9 |
+| `Q2_sensitivity/cap.csv`, `alpha.csv`, `cap.png`, `alpha.png` | Section 2.5 (one row per value and variant; `--plot-only` redraws a figure from its CSV) |
 
 Solver settings: DP with the cap only is solved to proven optimality; the variants with budget balance or individual
 rationality stop at a 0.1 % gap or after 60 s (`--time-limit`). Solve times, and the solution of a run that stops at
