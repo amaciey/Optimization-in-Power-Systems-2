@@ -20,7 +20,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from src.data_loader import load_community, list_communities
-from src.model import CommunityOptimizationModel
+from src.model import CommunityOptimizationModel, load_dp_start
 from src.plotting import plot_duals, plot_inputs, plot_price_ladder, plot_schedule
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
@@ -167,7 +167,7 @@ def main() -> None:
             app, com.raw["params"], load_json("preference_uncertainty_params.json"),
             n=5, seed=1, quantities=("profile",),
         )
-              model_kwargs = dict(scenarios=scenarios, budget_balance=True,
+        model_kwargs = dict(scenarios=scenarios, budget_balance=True,
                             individual_rationality=True, ir_benchmark=args.ir_benchmark, time_limit=args.time_limit)
         run_tag = f"SDP_N5_seed1_BB_IR_{args.ir_benchmark}"
         print(f"Training SDP with {len(scenarios)} joint scenarios and one shared tariff.", flush=True)
@@ -183,6 +183,9 @@ def main() -> None:
             use_sos1=args.sos1,
             time_limit=args.time_limit,
         )
+        if not (args.bb or args.ir or args.disc):
+            # the optimal solution reported in Question 2, step 3 (one of several optimal solutions)
+            model_kwargs["dp_start"] = load_dp_start(args.community, args.day)
 
     output_dir = RESULTS_DIR / args.community / args.day / run_tag
     output_dir.mkdir(parents=True, exist_ok=True)

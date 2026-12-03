@@ -35,7 +35,9 @@ class Results:
 
             for k, v in self.meta.get("economics", {}).items():
                 f.write(f"{k:<17}: {v:.4f} DKK\n")
-                
+            for k, v in self.meta.get("solver", {}).items():
+                f.write(f"{k:<17}: {v}\n")
+
     def __str__(self) -> str:
         cols = [c for c in self.hourly.columns if not c.startswith("dual_")]
         return (
@@ -459,7 +461,8 @@ class Community:
         price_discrimination: bool = False,
         use_sos1: bool = False,
         time_limit: float = 60.0,
-        mip_gap: float = 1e-3,
+        mip_gap: float | None = None,
+        dp_start: dict[str, float] | None = None,
         scenarios: list[dict] | None = None,
         stochastic_constraints: dict | None = None,
         fixed_prices: dict[str, list[float]] | None = None,
@@ -486,6 +489,7 @@ class Community:
         self.slack_penalty = slack_penalty
         self.price_discrimination = price_discrimination
         self.use_sos1 = use_sos1
+        self.dp_start = dp_start
         self.scenarios = scenarios
         self.fixed_prices = fixed_prices
         self.stochastic_constraints = dict(stochastic_constraints or {})
@@ -513,6 +517,12 @@ class Community:
                 self.m.Params.Method = 1
                 self.m.Params.Threads = 1
             else:
+                if mip_gap is None:
+                    # DP with the cap only is solved to proven optimality (a few seconds), so that it
+                    # reproduces C exactly (Question 2, step 3). The variants with BB or IR stop at
+                    # 0.1 % or at the time limit, whichever comes first.
+                    cap_only = self.contract_type == "DP" and not budget_balance and not individual_rationality
+                    mip_gap = 0.0 if cap_only else 1e-3
                 self.m.Params.TimeLimit = time_limit
                 self.m.Params.MIPGap = mip_gap
                 self.m.Params.MIPFocus = 1  # prioritize finding feasible incumbents quickly
@@ -1195,6 +1205,12 @@ class Community:
         m.update()
         if self.budget_balance or self.individual_rationality:
             self._warm_start_from_cap_only()
+        elif self.dp_start is not None:
+            # A known optimal solution as MIP start (see load_dp_start): DP with the cap only has many
+            # optimal solutions with the same cost (prices in hours where no member can respond, and
+            # schedules of indifferent members), and the start makes every run report the same one.
+            # Only a hint: Gurobi still proves optimality and replaces it if it is not optimal.
+            self.set_start(self.dp_start)
         return self
 
     def _warm_start_from_cap_only(self) -> None:
@@ -1213,6 +1229,7 @@ class Community:
             price_discrimination=self.price_discrimination,
             use_sos1=self.use_sos1,
             time_limit=self.time_limit,
+            mip_gap=1e-3,   # the start only needs to be feasible; 0.1 % as in the step-4 runs
         ).build()
         base.m.optimize()
         if base.m.SolCount == 0:
@@ -1221,6 +1238,12 @@ class Community:
         for v in self.m.getVars():
             if v.VarName in start:
                 v.Start = start[v.VarName]
+
+    def set_start(self, values: dict[str, float]) -> None:
+        """Use a known solution (variable name -> value) as MIP start; replaces the cap-only start."""
+        for v in self.m.getVars():
+            if v.VarName in values:
+                v.Start = values[v.VarName]
 
     def _solve_stochastic_dp(self) -> StochasticResults:
         """Optimize and extract the common SDP price plus scenario recourse."""
@@ -1602,8 +1625,32 @@ class Community:
             duals={
                 "capacity_rent": float(np.dot(hourly["dual_capacity"], contract.capacity_limit_kW))
             },
-            meta={"economics": economics, "settlement": settlement, "exact_meter_added": exact_meter},
+            meta={
+                "economics": economics, "settlement": settlement, "exact_meter_added": exact_meter,
+                # Solver figures to report for every run (Table 12: solution time and optimality gap).
+                "solver": {
+                    "runtime_s": round(float(self.m.Runtime), 2),
+                    "mip_gap": float(self.m.MIPGap) if self.m.IsMIP else 0.0,
+                    "lower_bound": float(self.m.ObjBound) if self.m.IsMIP else float(self.m.ObjVal),
+                    "exact_meter_added": exact_meter,
+                },
+            },
         )
+
+
+def load_dp_start(community: str, day: str) -> dict[str, float] | None:
+    """The solution of DP with the cap only reported in Question 2, step 3 (data/q2_dp_solution_<community>_<day>.csv).
+
+    DP with the cap only has many optimal solutions with the same cost: in hours where no member can
+    respond, any price in a range gives the same dispatch, and indifferent members can split their
+    consumption in several ways. This file holds every variable of the solution reported in Section 2.3
+    (prices, schedules, duals, binaries). Used as MIP start, it makes every DP run (step 3, step 4, the
+    base point of the sensitivity study) report that same optimal solution. None if there is no file.
+    """
+    path = Path(__file__).resolve().parents[1] / "data" / f"q2_dp_solution_{community}_{day}.csv"
+    if not path.exists():
+        return None
+    return pd.read_csv(path, index_col=0)["value"].to_dict()
 
 
 class CommunityOptimizationModel:

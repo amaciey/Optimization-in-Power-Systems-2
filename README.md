@@ -309,3 +309,52 @@ As in Assignment 1: keep data loading, model building, solving and plotting sepa
 and save its outputs under `results/`; fix and report the seeds of every scenario set; and commit regularly with
 meaningful messages - the git history is also a record of everyone's contribution. The graders should be able to open
 the code, follow this README, and reproduce every number and figure of the report.
+
+## 6. Question 2: dynamic pricing
+
+The pricing problem DP is the formulation `"DP"` of `CommunityOptimizationModel` in `src/model.py`: the bilevel
+problem reformulated as one MILP (the members' KKT conditions with big-M complementarity, the payments linearized by
+strong duality), with switches for budget balance (`--bb`), individual rationality (`--ir`, benchmark I by default),
+penalized slack (`--slack`) and per-member prices (`--disc`). Files added for Question 2:
+
+| File | Content |
+|---|---|
+| `src/q2_analysis.py` | Section 2.3: DP against C (totals, prices against the duals of C, member schedules) and the indifferent member-hours |
+| `src/q2_comparison.py` | Section 2.4: the table of the pricing variants and the gain of every member against I and R |
+| `src/plotting.py` | `plot_q2_net_exchange`, `plot_q2_member_diff`, `plot_q2_lp_range`: Figures 6-8 |
+| `data/q2_dp_solution_base_d1.csv` | The optimal solution of DP with the cap only reported in Section 2.3 (every variable: prices, schedules, duals, binaries) |
+
+DP with the cap only has many optimal solutions with the same cost (prices in hours where no member can respond,
+schedules of indifferent members), and they settle the members differently. `data/q2_dp_solution_base_d1.csv` is
+given to Gurobi as MIP start, so that every run reports the solution of the report; Gurobi still proves its
+optimality (gap 0).
+
+Run from the repository root (Gurobi academic licence required, Section 1.2):
+
+```bash
+# Section 2.3: Table 7, Figures 6-8 and the indifferent member-hours  -> results/base/d1/DP_vs_C/
+python -m src.q2_analysis
+
+# Section 2.4: the five models of Table 8                              -> results/base/d1/<variant>/community/
+python main.py --formulation C
+python main.py --formulation DP                        # cap only
+python main.py --formulation DP --bb                   # + budget balance
+python main.py --formulation DP --bb --ir              # + individual rationality (against I)
+python main.py --formulation DP --bb --ir --disc       # + per-member prices
+
+# Table 8 and Figure 9 (reads the five runs above)                     -> results/base/d1/Q2_step4/
+python -m src.q2_comparison
+```
+
+| Output | In the report |
+|---|---|
+| `DP_vs_C/summary_C_vs_DP.csv` | totals of C and DP quoted in Section 2.3 |
+| `DP_vs_C/prices_C_vs_DP.csv` | Table 7 |
+| `DP_vs_C/net_exchange.png`, `member_diff.png` | Figures 6 and 7 |
+| `DP_vs_C/lp_range.png`, `lp_range*.csv` | Figure 8 and the count of indifferent member-hours |
+| `Q2_step4/community_table.csv` | Table 8 |
+| `Q2_step4/member_gains.png` / `.pdf` | Figure 9 |
+
+Solver settings: DP with the cap only is solved to proven optimality; the variants with budget balance or individual
+rationality stop at a 0.1 % gap or after 60 s (`--time-limit`). Solve times, and the solution of a run that stops at
+the time limit (DP + BB + IR), can differ slightly on another machine.

@@ -138,3 +138,79 @@ def plot_price_ladder(results: Results, data: InputData, save_to: Path | str | N
     ax2.set_xticks(h)
     ax2.legend(fontsize=8, ncol=3)
     return _finish(fig, save_to)
+
+
+# ----------------------------------------------------------------------------- Question 2, step 3
+# Same colour for the same model in every figure of the report. C keeps its Q1 colour (teal);
+# I (orange) and R (grey) are reserved for Q1, so DP gets violet.
+# If the Q1 plotting code used other hex values, change them here only.
+Q2_COLORS = {"C": "#16808c", "DP": "#6250d6", "ref": "#52514e", "band": "#dcdad5", "cap": "#f1efe9"}
+
+
+def _style(ax) -> None:
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    ax.grid(axis="y", color="#ebeae6", lw=0.6)
+    ax.set_axisbelow(True)
+
+
+def plot_q2_net_exchange(res_c: Results, res_dp: Results, cap, save_to: Path | str | None = None) -> plt.Figure:
+    """Net import at the connection point (import - export) under C and DP, against the cap."""
+    h = res_c.hourly.index.to_numpy()
+    net = lambda r: r.hourly["community_import"] - r.hourly["community_export"]
+    fig, ax = plt.subplots(figsize=(10, 4))
+    ax.step(h, cap, where="mid", color=Q2_COLORS["ref"], ls="--", lw=1.2, label=f"Cap ({float(cap[0]):.2f} kW)")
+    ax.step(h, net(res_c), where="mid", color=Q2_COLORS["C"], lw=2.5, label="C")
+    ax.step(h, net(res_dp), where="mid", color=Q2_COLORS["DP"], lw=1.5, ls=(0, (4, 2)), label="DP")
+    ax.axhline(0, color="grey", lw=0.6)
+    ax.set(xlabel="Hour", ylabel="Net import, import - export (kWh/h)", xlim=(-0.5, h[-1] + 0.5), xticks=h[::2])
+    ax.set_title("Price signals reproduce the central dispatch at the meter", fontsize=10)
+    ax.legend(fontsize=8, frameon=False, loc="lower left")
+    _style(ax)
+    return _finish(fig, save_to)
+
+
+def plot_q2_member_diff(q_c, q_dp, save_to: Path | str | None = None) -> plt.Figure:
+    """Member x hour map of q_DP - q_C: where the individual schedules differ."""
+    diff = (q_dp - q_c).T                       # members x hours
+    lim = max(float(np.abs(diff.to_numpy()).max()), 1e-6)
+    fig, ax = plt.subplots(figsize=(10, 5))
+    im = ax.imshow(diff.to_numpy(), cmap="RdBu_r", vmin=-lim, vmax=lim, aspect="auto")
+    ax.set(xticks=range(diff.shape[1]), yticks=range(len(diff)), yticklabels=diff.index, xlabel="Hour")
+    ax.tick_params(labelsize=7)
+    ax.set_title("Member schedules differ although the community total is identical", fontsize=10)
+    fig.colorbar(im, ax=ax, shrink=0.85).set_label("Net consumption, DP minus C (kWh)", fontsize=8)
+    return _finish(fig, save_to)
+
+
+def plot_q2_lp_range(rg, tol_q: float = 1e-3, save_to: Path | str | None = None) -> plt.Figure:
+    """Member x hour map of the width of the optimal range of q_{i,t} at the DP prices (from q2_analysis.lp_range).
+
+    Cells at or below ``tol_q`` are drawn as unique; a dot marks member-hours where only variables
+    inside the member move (q unchanged).
+    """
+    from matplotlib.colors import ListedColormap
+
+    members = list(dict.fromkeys(rg["member"]))
+    width = rg.pivot(index="member", columns="hour", values="q_width").loc[members]
+    shown = width.where(width > tol_q)
+    fig, ax = plt.subplots(figsize=(10, 5.2))
+    ax.imshow(np.zeros_like(width.to_numpy()), cmap=ListedColormap(["#f7f6f3"]), aspect="auto")
+    blues = ListedColormap(plt.cm.Blues(np.linspace(0.25, 1.0, 256)))   # light end stays distinct from "unique"
+    im = ax.imshow(shown.to_numpy(), cmap=blues, vmin=0, vmax=float(np.nanmax(width.to_numpy())), aspect="auto")
+    if "class" in rg:
+        cls = rg.pivot(index="member", columns="hour", values="class").loc[members]
+        for i in range(cls.shape[0]):
+            for j in range(cls.shape[1]):
+                if cls.iat[i, j] == "internal only":
+                    ax.plot(j, i, "o", ms=3, color=Q2_COLORS["ref"])
+    ax.set_xticks(np.arange(-0.5, width.shape[1]), minor=True)
+    ax.set_yticks(np.arange(-0.5, width.shape[0]), minor=True)
+    ax.grid(which="minor", color="white", lw=1)
+    ax.tick_params(which="minor", length=0)
+    ax.set(xticks=range(width.shape[1]), yticks=range(len(members)), yticklabels=members, xlabel="Hour")
+    ax.tick_params(labelsize=7)
+    n = int((width > tol_q).to_numpy().sum())
+    ax.set_title(f"Net consumption is not unique in {n} of {width.size} member-hours at the DP prices", fontsize=10)
+    fig.colorbar(im, ax=ax, shrink=0.85).set_label("Width of the optimal range of net consumption (kWh)", fontsize=8)
+    return _finish(fig, save_to)
