@@ -20,7 +20,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from src.data_loader import load_community, list_communities
-from src.model import CommunityOptimizationModel
+from src.model import CommunityOptimizationModel, load_dp_start
 from src.plotting import plot_duals, plot_inputs, plot_price_ladder, plot_schedule
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
@@ -183,6 +183,9 @@ def main() -> None:
             use_sos1=args.sos1,
             time_limit=args.time_limit,
         )
+        if not (args.bb or args.ir or args.disc):
+            # the optimal solution reported in Question 2, step 3 (one of several optimal solutions)
+            model_kwargs["dp_start"] = load_dp_start(args.community, args.day)
 
     output_dir = RESULTS_DIR / args.community / args.day / run_tag
     output_dir.mkdir(parents=True, exist_ok=True)
